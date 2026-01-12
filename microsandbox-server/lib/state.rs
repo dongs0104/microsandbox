@@ -10,8 +10,9 @@
 //! - State initialization and access methods
 //! - Configuration state management
 
+use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use getset::Getters;
 
@@ -34,6 +35,10 @@ pub struct AppState {
 
     /// The port manager for handling sandbox port assignments
     port_manager: Arc<RwLock<PortManager>>,
+
+    /// Locks for namespace config file access to prevent race conditions
+    /// during concurrent sandbox creation within the same namespace
+    config_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -46,7 +51,31 @@ impl AppState {
         Self {
             config,
             port_manager,
+            config_locks: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Get or create a lock for a specific namespace's config file.
+    ///
+    /// This lock should be held during the entire read-modify-write cycle
+    /// of the namespace's config file to prevent race conditions when
+    /// multiple sandboxes are started concurrently in the same namespace.
+    pub async fn get_config_lock(&self, namespace: &str) -> Arc<Mutex<()>> {
+        // First, try to get an existing lock with a read lock
+        {
+            let locks = self.config_locks.read().await;
+            if let Some(lock) = locks.get(namespace) {
+                return Arc::clone(lock);
+            }
+        }
+
+        // If no lock exists, acquire a write lock and create one
+        let mut locks = self.config_locks.write().await;
+        // Double-check in case another task created it while we were waiting
+        locks
+            .entry(namespace.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
     }
 
     /// Get a sandbox's portal URL

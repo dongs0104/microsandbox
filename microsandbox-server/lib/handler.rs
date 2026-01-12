@@ -355,6 +355,12 @@ pub async fn sandbox_start_impl(
     validate_sandbox_name(&params.sandbox)?;
     validate_namespace(&params.namespace)?;
 
+    // Acquire namespace-level lock to prevent race conditions on config file.
+    // This ensures that concurrent sandbox creations in the same namespace
+    // don't overwrite each other's port configurations.
+    let config_lock = state.get_config_lock(&params.namespace).await;
+    let _config_guard = config_lock.lock().await;
+
     let namespace_dir = state
         .get_config()
         .get_namespace_dir()
